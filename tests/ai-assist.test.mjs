@@ -1015,6 +1015,38 @@ test('Issue #952: completeText retries a refused non-stream request once as a st
   }, { signal: ac.signal }), { name: 'AbortError' });
 });
 
+test('Issue #952: completeText remembers a stream-only proxy and recovers when the proxy changes', async () => {
+  const calls = [];
+  let accepts = 'stream';
+  const fetcher = async (_url, init) => {
+    const { stream } = JSON.parse(init.body);
+    calls.push(stream);
+    if (accepts === 'neither' || (accepts !== 'both' && stream !== (accepts === 'stream'))) return makeJsonResponse({ error: { message: 'Not acceptable' } }, { status: 406 });
+    return stream
+      ? makeWebStreamResponse(['data: {"type":"response.output_text.delta","delta":"OK"}\n\n', 'data: {"type":"response.completed","response":{"status":"completed"}}\n\n'])
+      : makeJsonResponse({ output_text: 'OK' });
+  };
+  const run = async (model = 'gpt-4.1-mini') => {
+    calls.length = 0;
+    assert.equal(await completeText({ protocol: 'openai-responses', model, prompt: 'Hello', apiKey: 'sk-406', fetcher }), 'OK');
+    return [...calls];
+  };
+  assert.deepEqual(await run(), [false, true]);
+  assert.deepEqual(await run(), [true], 'the refusal is not repeated');
+  assert.deepEqual(await run('gpt-4.1'), [false, true], 'another model is checked on its own');
+
+  // The proxy now refuses streams instead: switch back once and forget the old result.
+  accepts = 'json';
+  assert.deepEqual(await run(), [true, false]);
+  assert.deepEqual(await run(), [false]);
+
+  // A refusal of both forms is not remembered.
+  accepts = 'neither';
+  await assert.rejects(run(), { code: 'http-error', status: 406 });
+  accepts = 'both';
+  assert.deepEqual(await run(), [false]);
+});
+
 test('Issue #952: completeText stays non-streaming when accepted and only retries HTTP 406', async () => {
   const request = { protocol: 'openai-responses', model: 'gpt-4.1-mini', prompt: 'Hello', apiKey: 'sk-json' };
   const streams = [];
